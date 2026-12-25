@@ -186,6 +186,7 @@ async def websocket_chat(
 
     # Create a new message record
     message_id = str(uuid.uuid4())
+    user_message_id = str(uuid.uuid4())
 
     # Persist placeholder in DB
     async with __import__("app.database", fromlist=["get_async_session"]).get_async_session() as db:
@@ -202,6 +203,7 @@ async def websocket_chat(
                 await db_session.flush()
 
             user_msg = ChatMessage(
+                id=uuid.UUID(user_message_id),
                 session_id=uuid.UUID(session_id),
                 role="user",
                 content=query,
@@ -236,6 +238,7 @@ async def websocket_chat(
                 session_id=session_id,
                 query=query,
                 settings_dict=settings_dict,
+                user_message_id=user_message_id,
             )
         except Exception as e:
             logger.error(f"rag_query_flow failed for message={message_id}: {e}")

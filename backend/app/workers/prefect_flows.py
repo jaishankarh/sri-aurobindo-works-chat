@@ -82,6 +82,7 @@ async def plan_turn_task(
     message_id: str,
     session_id: str,
     query: str,
+    user_message_id: str,
 ) -> dict:
     """Fetch conversation history and let the router decide this turn's plan."""
     from app.core.agent.router import plan_turn
@@ -98,7 +99,12 @@ async def plan_turn_task(
     )
 
     async with get_async_session() as session:
-        history_messages = await get_conversation_history(session, uuid.UUID(session_id))
+        # The question and its empty answer placeholder are already saved.
+        history_messages = await get_conversation_history(
+            session,
+            uuid.UUID(session_id),
+            exclude_ids=[uuid.UUID(user_message_id), uuid.UUID(message_id)],
+        )
     history_transcript = format_history_transcript(history_messages)
 
     plan = await plan_turn(query, history_transcript=history_transcript)
@@ -272,6 +278,7 @@ async def rag_query_flow(
     session_id: str,
     query: str,
     settings_dict: dict,
+    user_message_id: str,
 ) -> dict:
     """
     Prefect flow: full agentic RAG query pipeline.
@@ -284,6 +291,7 @@ async def rag_query_flow(
         message_id=message_id,
         session_id=session_id,
         query=query,
+        user_message_id=user_message_id,
     )
 
     candidate_dicts = await retrieve_candidates_task(

@@ -14,7 +14,7 @@ the user's document-selection filter is honoured identically across all queries.
 
 import logging
 import uuid
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Optional, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,11 +42,19 @@ async def get_conversation_history(
     session: AsyncSession,
     session_id: uuid.UUID,
     limit: int = _HISTORY_LIMIT,
+    exclude_ids: Sequence[uuid.UUID] = (),
 ) -> list[ChatMessage]:
-    """Fetch the last `limit` messages for a session, oldest first."""
+    """
+    Fetch the last `limit` messages for a session, oldest first.
+
+    exclude_ids drops the turn being answered when it is already saved.
+    """
     result = await session.execute(
         select(ChatMessage)
-        .where(ChatMessage.session_id == session_id)
+        .where(
+            ChatMessage.session_id == session_id,
+            ChatMessage.id.not_in(exclude_ids),
+        )
         .order_by(ChatMessage.created_at.desc())
         .limit(limit)
     )
