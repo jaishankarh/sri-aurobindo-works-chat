@@ -44,6 +44,8 @@ frontend/.env.local
 
 # Models (large ML model weights)
 models/
+# ...but backend/app/models/ is source code (SQLAlchemy + Pydantic), not weights
+!backend/app/models/
 *.bin
 *.safetensors
 *.pt
