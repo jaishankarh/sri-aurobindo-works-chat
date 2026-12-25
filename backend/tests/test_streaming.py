@@ -12,6 +12,7 @@ import asyncio
 import json
 import pytest
 import pytest_asyncio
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
@@ -374,3 +375,55 @@ class TestReconnectOverWebSocket:
 
         received = [m["data"] for m in first.sent + second.sent if m["type"] == "token"]
         assert received == tokens
+
+
+class TestLLMTaskFailure:
+    """A generation that fails partway must not be written to its stream twice."""
+
+    @pytest.mark.asyncio
+    async def test_partial_failure_does_not_restream_into_same_stream(self, monkeypatch):
+        from prefect.testing.utilities import prefect_test_harness
+
+        from app.workers.prefect_flows import stream_llm_task
+
+        redis = MockRedisStream()
+        message_id = str(uuid.uuid4())
+        calls = 0
+
+        # Fails after two tokens on the first call; a second call would succeed.
+        async def flaky_answer(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            yield "The "
+            yield "Self "
+            if calls == 1:
+                raise RuntimeError("LLM timeout")
+
+        monkeypatch.setattr("app.services.streaming.get_redis", AsyncMock(return_value=redis))
+        monkeypatch.setattr("app.services.chat.stream_answer", flaky_answer)
+        db_session = MagicMock()
+        db_session.__aenter__.return_value.get = AsyncMock(return_value=None)
+        monkeypatch.setattr("app.database.get_async_session", lambda: db_session)
+
+        # Run through Prefect's engine so the task's retry policy applies.
+        with prefect_test_harness():
+            with pytest.raises(RuntimeError, match="LLM timeout"):
+                await stream_llm_task.with_options(retry_delay_seconds=0)(
+                    message_id=message_id,
+                    query="What is the Self?",
+                    context_dicts=[],
+                    history_transcript="",
+                )
+
+        entries = await redis.xrange(f"rag:stream:{message_id}")
+        assert [(f["type"], f["data"]) for _, f in entries if f["type"] != "status"] == [
+            ("token", "The "),
+            ("token", "Self "),
+            ("error", json.dumps({"error": "LLM timeout"})),
+        ]
+
+        # A client that dropped after the first token still gets the rest.
+        first_token_id = next(eid for eid, f in entries if f["type"] == "token")
+        resumed = await collect_stream_events(redis, message_id, first_token_id)
+        assert [e["type"] for e in resumed] == ["token", "error"]
+        assert resumed[0]["data"] == "Self "

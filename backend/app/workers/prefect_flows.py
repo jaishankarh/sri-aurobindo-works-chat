@@ -205,7 +205,9 @@ async def select_chunks_task(
     return [ctx.model_dump(mode="json") for ctx in selected]
 
 
-@task(name="stream-llm-response", retries=1, retry_delay_seconds=10)
+# No retries: a second attempt would append its tokens to the same stream, after
+# the tokens and the terminal "error" event that clients have already received.
+@task(name="stream-llm-response", retries=0)
 async def stream_llm_task(
     message_id: str,
     query: str,
