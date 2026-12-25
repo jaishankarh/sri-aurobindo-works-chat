@@ -101,7 +101,7 @@ async def replay_then_tail(
     Yields stream entry dicts with keys: type, data, idx.
 
     Algorithm:
-    1. XRANGE from last_seen_id to get all replay entries (historical)
+    1. XRANGE after last_seen_id (exclusive) to get all replay entries (historical)
     2. Set cursor to the last replay entry's ID
     3. XREAD with BLOCK to wait for and yield new entries (tail)
     4. Terminate when a "complete" or "error" event is seen
@@ -114,8 +114,10 @@ async def replay_then_tail(
     key = _stream_key(message_id)
     cursor = last_seen_id
 
-    # Phase 1: REPLAY — read all existing entries from cursor
-    replay_entries = await redis.xrange(key, min=cursor, max="+")
+    # Phase 1: REPLAY — read all existing entries after the cursor. XRANGE bounds
+    # are inclusive by default; "(" excludes the entry the client already has.
+    start = cursor if cursor == "0" else f"({cursor}"
+    replay_entries = await redis.xrange(key, min=start, max="+")
     for entry_id, fields in replay_entries:
         yield {**fields, "_stream_id": entry_id}
         cursor = entry_id

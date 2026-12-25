@@ -18,6 +18,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 # ── Mock Redis implementation for testing without a real Redis server ─────────
 
 
+def _id_key(stream_id: str) -> tuple[int, int]:
+    """Order stream IDs numerically, as Redis does ("0" means "0-0")."""
+    ms, _, seq = stream_id.partition("-")
+    return int(ms), int(seq or 0)
+
+
 class MockRedisStream:
     """
     In-memory mock of Redis Streams XADD/XRANGE/XREAD operations.
@@ -41,19 +47,25 @@ class MockRedisStream:
         return entry_id
 
     async def xrange(self, key: str, min: str = "-", max: str = "+", **kwargs):
+        # Like Redis: the bound is inclusive unless prefixed with "(".
         entries = self._streams.get(key, [])
-        result = []
-        for eid, fields in entries:
-            if min != "-" and min != "0" and eid <= min:
-                continue
-            result.append((eid, fields))
-        return result
+        if min == "-":
+            return list(entries)
+        exclusive = min.startswith("(")
+        bound = _id_key(min.lstrip("("))
+        return [
+            (eid, fields)
+            for eid, fields in entries
+            if _id_key(eid) > bound or (not exclusive and _id_key(eid) == bound)
+        ]
 
     async def xread(self, streams: dict, count: int = 100, block: int = 0):
         results = []
         for key, cursor in streams.items():
             entries = self._streams.get(key, [])
-            new_entries = [(eid, fields) for eid, fields in entries if eid > cursor]
+            new_entries = [
+                (eid, fields) for eid, fields in entries if _id_key(eid) > _id_key(cursor)
+            ]
             if new_entries:
                 results.append((key, new_entries[:count]))
         return results if results else None
@@ -320,3 +332,45 @@ class TestStreamOperations:
 
         await delete_stream(redis, message_id)
         assert await get_stream_length(redis, message_id) == 0
+
+
+class FakeWebSocket:
+    """Records what the server sends; optionally drops after `drop_after` messages."""
+
+    def __init__(self, drop_after: int | None = None):
+        self.sent: list[dict] = []
+        self.drop_after = drop_after
+
+    async def send_json(self, payload: dict) -> None:
+        from fastapi import WebSocketDisconnect
+
+        if self.drop_after is not None and len(self.sent) >= self.drop_after:
+            raise WebSocketDisconnect()
+        self.sent.append(payload)
+
+    async def close(self) -> None:
+        pass
+
+
+class TestReconnectOverWebSocket:
+    """A dropped connection must resume exactly after the last event received."""
+
+    @pytest.mark.asyncio
+    async def test_reconnect_neither_duplicates_nor_loses_text(self):
+        from app.api.routes.chat import _stream_from_redis
+
+        redis = MockRedisStream()
+        message_id = "msg-ws-001"
+        tokens = ["The ", "Self ", "is ", "Brahman"]
+        await simulate_worker_publish(redis, message_id, tokens)
+
+        # status + two tokens arrive, then the connection drops
+        first = FakeWebSocket(drop_after=3)
+        await _stream_from_redis(first, redis, "session", message_id, "0")
+
+        second = FakeWebSocket()
+        last_seen_id = first.sent[-1].get("_stream_id", "0")  # what the client would send
+        await _stream_from_redis(second, redis, "session", message_id, last_seen_id)
+
+        received = [m["data"] for m in first.sent + second.sent if m["type"] == "token"]
+        assert received == tokens

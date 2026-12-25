@@ -99,12 +99,16 @@ export interface WSErrorEvent {
   message_id: string;
 }
 
-export type WSEvent =
+export type WSEvent = (
   | WSTokenEvent
   | WSStatusEvent
   | WSCitationEvent
   | WSCompleteEvent
-  | WSErrorEvent;
+  | WSErrorEvent
+) & {
+  // Redis stream ID, echoed back as last_seen_id on reconnect.
+  _stream_id?: string;
+};
 
 // ─────────────────────────── Documents ───────────────────────────────────────
 

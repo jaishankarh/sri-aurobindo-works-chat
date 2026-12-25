@@ -87,6 +87,7 @@ export const useChatStore = create<ChatStore>()(
         streamingContent: "",
         streamingStatus: "thinking",
         streamingStatusDetail: null,
+        lastSeenStreamId: "0", // each message has its own Redis stream
       }));
     },
 

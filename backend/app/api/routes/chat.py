@@ -9,6 +9,8 @@ WebSocket protocol (Replay-then-Tail):
   Server → { "type": "complete", "data": {...} }
   Server → { "type": "error", "data": {"error": "..."} }
 
+Every server message also carries "_stream_id", its Redis stream ID.
+
 On reconnect, the client sends its last_seen_id (Redis stream ID) and the
 server replays all missed events before tailing new ones.
 """
@@ -284,6 +286,8 @@ async def _stream_from_redis(
                     "message_id": message_id,
                 }
 
+            # The client echoes this back as last_seen_id when it reconnects.
+            payload["_stream_id"] = entry["_stream_id"]
             await websocket.send_json(payload)
 
             if event_type in ("complete", "error"):
