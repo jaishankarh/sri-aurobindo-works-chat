@@ -17,10 +17,16 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.embeddings import embed_texts
-from app.core.graph import extract_graph_elements, generate_document_schema, write_graph_elements
+from app.core.graph import (
+    delete_document_graph,
+    extract_graph_elements,
+    generate_document_schema,
+    write_graph_elements,
+)
 from app.core.language import process_chunk_language
 from app.core.parsing import classify_and_parse
 from app.core.parsing.models import ParsedChunk
@@ -131,6 +137,11 @@ async def ingest_document(
 
     _progress("storing", 0.5, "Storing chunks in database")
 
+    # Re-ingest replaces the old chunks. Done only after parsing and embedding
+    # succeeded, and in the caller's transaction, so a failure rolls it back.
+    if existing_doc:
+        await session.execute(delete(Chunk).where(Chunk.document_id == doc.id))
+
     # Persist chunks
     chunk_records: list[Chunk] = []
     sample_texts: list[str] = []
@@ -192,6 +203,10 @@ async def ingest_document(
         all_entities.extend(entities)
         all_relations.extend(relations)
 
+    # Neo4j is outside the Postgres transaction, so the old graph is removed
+    # only now, once its replacement has been extracted.
+    if existing_doc:
+        await delete_document_graph(str(doc.id))
     await write_graph_elements(all_entities, all_relations)
 
     doc.is_processed = True
