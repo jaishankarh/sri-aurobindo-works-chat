@@ -54,6 +54,13 @@ async def init_db() -> None:
         try:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.run_sync(Base.metadata.create_all)
+            # create_all never alters a table that already exists.
+            await conn.execute(
+                text(
+                    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS "
+                    "is_failed BOOLEAN NOT NULL DEFAULT false"
+                )
+            )
         finally:
             await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _SCHEMA_INIT_LOCK_KEY})
     logger.info("Database initialized")

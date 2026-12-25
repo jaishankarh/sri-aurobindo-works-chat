@@ -108,3 +108,66 @@ async def test_history_excludes_the_turn_being_answered(monkeypatch):
     second = await ask("And the Supermind?")
     assert "User: What is the Overmind?" in second
     assert "And the Supermind?" not in second
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tokens, expected_line",
+    [
+        (["The Overmind ", "is"], "Assistant: The Overmind is\n  (answer interrupted: incomplete)"),
+        ([], "Assistant: \n  (answer interrupted: incomplete)"),
+    ],
+)
+async def test_failed_stream_keeps_partial_answer(monkeypatch, tokens, expected_line):
+    from app.models.schemas import ChatMessageResponse
+    from app.services.chat import format_history_transcript, get_conversation_history
+    from app.workers import prefect_flows
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[ChatSession.__table__, ChatMessage.__table__])
+    session_id, message_id = uuid.uuid4(), uuid.uuid4()
+    with Session(engine) as db:
+        db.add(ChatSession(id=session_id))
+        db.add(ChatMessage(id=message_id, session_id=session_id, role="assistant"))
+        db.commit()
+
+    @asynccontextmanager
+    async def fake_get_async_session():
+        async with AsyncShim(engine) as session:
+            yield session
+
+    async def failing_stream(*args, **kwargs):
+        for token in tokens:
+            yield token
+        raise RuntimeError("LLM connection dropped")
+
+    # What a client refetching on the "error" event would find in the database.
+    saved_at_error_event = []
+
+    async def record_event(redis, message_id_str, event_type, data):
+        if event_type == "error":
+            with Session(engine) as db:
+                saved_at_error_event.append(db.get(ChatMessage, message_id).is_failed)
+
+    monkeypatch.setattr("app.database.get_async_session", fake_get_async_session)
+    monkeypatch.setattr("app.services.chat.stream_answer", failing_stream)
+    monkeypatch.setattr("app.services.streaming.get_redis", AsyncMock())
+    monkeypatch.setattr("app.services.streaming.publish_token", AsyncMock())
+    monkeypatch.setattr("app.services.streaming.publish_event", record_event)
+    monkeypatch.setattr(prefect_flows, "get_run_logger", MagicMock())
+
+    with pytest.raises(RuntimeError, match="LLM connection dropped"):
+        await prefect_flows.stream_llm_task.fn(
+            message_id=str(message_id), query="q", context_dicts=[], history_transcript=""
+        )
+
+    async with AsyncShim(engine) as db:
+        history = await get_conversation_history(db, session_id)
+    [message] = history
+    response = ChatMessageResponse.model_validate(message)
+
+    assert response.content == "".join(tokens)
+    assert response.is_failed
+    assert not response.is_complete
+    assert saved_at_error_event == [True]
+    assert format_history_transcript(history) == expected_line

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import ARRAY, DateTime, Float, ForeignKey, String, Text
+from sqlalchemy import ARRAY, DateTime, Float, ForeignKey, String, Text, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -92,7 +92,12 @@ class ChatSession(Base):
 
 
 class ChatMessage(Base):
-    """One user or assistant turn. is_complete is False while still streaming."""
+    """
+    One user or assistant turn.
+
+    An answer still streaming has is_complete and is_failed both False. One whose
+    generation failed has is_failed True and keeps whatever text had arrived.
+    """
 
     __tablename__ = "chat_messages"
 
@@ -104,6 +109,7 @@ class ChatMessage(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     citations: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSONB(none_as_null=True))
     is_complete: Mapped[bool] = mapped_column(default=False)
+    is_failed: Mapped[bool] = mapped_column(default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     session: Mapped["ChatSession"] = relationship(back_populates="messages")

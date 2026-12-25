@@ -105,6 +105,7 @@ class ChatMessageResponse(BaseModel):
     content: str
     citations: list[Citation] = Field(default_factory=list)
     is_complete: bool
+    is_failed: bool = False
     created_at: Optional[datetime] = None
 
     @field_validator("citations", mode="before")
@@ -112,6 +113,12 @@ class ChatMessageResponse(BaseModel):
     def _null_citations_to_empty(cls, v: object) -> object:
         # User messages and unfinished answers have NULL citations in the DB.
         return [] if v is None else v
+
+    @field_validator("is_failed", mode="before")
+    @classmethod
+    def _unset_is_failed_to_false(cls, v: object) -> object:
+        # The column default only applies once the row is inserted.
+        return False if v is None else v
 
 
 # ──────────────────────────── Documents & ingestion ──────────────────────────

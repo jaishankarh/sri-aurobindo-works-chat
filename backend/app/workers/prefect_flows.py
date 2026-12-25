@@ -205,6 +205,27 @@ async def select_chunks_task(
     return [ctx.model_dump(mode="json") for ctx in selected]
 
 
+async def _save_answer(
+    message_id: str,
+    content: str,
+    citations: list[dict],
+    *,
+    failed: bool = False,
+) -> None:
+    """Persist the answer text onto its placeholder ChatMessage."""
+    from app.database import get_async_session
+    from app.models.database import ChatMessage
+
+    async with get_async_session() as db_session:
+        msg = await db_session.get(ChatMessage, uuid.UUID(message_id))
+        if msg:
+            msg.content = content
+            msg.citations = citations
+            msg.is_complete = not failed
+            msg.is_failed = failed
+            await db_session.commit()
+
+
 # No retries: a second attempt would append its tokens to the same stream, after
 # the tokens and the terminal "error" event that clients have already received.
 @task(name="stream-llm-response", retries=0)
@@ -216,8 +237,6 @@ async def stream_llm_task(
 ) -> dict:
     """Stream LLM tokens to Redis and persist the final message."""
     from app.core.llm.rag_prompt import extract_citations_from_response
-    from app.database import get_async_session
-    from app.models.database import ChatMessage
     from app.models.schemas import RetrievedContext
     from app.services.chat import stream_answer
     from app.services.streaming import get_redis, publish_event, publish_token
@@ -241,6 +260,18 @@ async def stream_llm_task(
             token_index += 1
     except Exception as e:
         pf_logger.error(f"Streaming error: {e}")
+        # Save before publishing "error", so a client that refetches on that
+        # event sees the partial answer. A failed save must not hide `e`.
+        try:
+            citations = extract_citations_from_response(full_response, contexts)
+            await _save_answer(
+                message_id,
+                full_response,
+                [c.model_dump(mode="json") for c in citations],
+                failed=True,
+            )
+        except Exception as save_error:
+            pf_logger.error(f"Could not save partial answer: {save_error}")
         await publish_event(
             redis, message_id, "error",
             {"error": str(e)}
@@ -258,14 +289,7 @@ async def stream_llm_task(
         "token_count": token_index,
     })
 
-    # Persist final message to DB
-    async with get_async_session() as db_session:
-        msg = await db_session.get(ChatMessage, uuid.UUID(message_id))
-        if msg:
-            msg.content = full_response
-            msg.citations = citations_json
-            msg.is_complete = True
-            await db_session.commit()
+    await _save_answer(message_id, full_response, citations_json)
 
     pf_logger.info(f"Streamed {token_index} tokens, {len(citations)} citations")
     return {"token_count": token_index, "citation_count": len(citations)}

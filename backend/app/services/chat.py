@@ -76,6 +76,10 @@ def format_history_transcript(messages: list[ChatMessage]) -> str:
     for msg in messages:
         speaker = "User" if msg.role == "user" else "Assistant"
         lines.append(f"{speaker}: {msg.content}")
+        if msg.is_failed:
+            # Keep the partial text (the user saw it and may ask to continue),
+            # but don't let the model read it as a finished answer.
+            lines.append("  (answer interrupted: incomplete)")
         if msg.role == "assistant" and msg.citations:
             sources = ", ".join(
                 f"{c.get('document_title', '?')} p.{c.get('page_number', '?')}"
