@@ -25,6 +25,7 @@ from app.core.graph import (
     delete_document_graph,
     extract_graph_elements,
     generate_document_schema,
+    merge_graph_elements,
     write_graph_elements,
 )
 from app.core.language import process_chunk_language
@@ -202,6 +203,8 @@ async def ingest_document(
         )
         all_entities.extend(entities)
         all_relations.extend(relations)
+
+    all_entities, all_relations = merge_graph_elements(all_entities, all_relations)
 
     # Neo4j is outside the Postgres transaction, so the old graph is removed
     # only now, once its replacement has been extracted.

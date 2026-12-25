@@ -31,7 +31,8 @@ globs: "backend/**/*"
   user-supplied query text into Cypher. The one exception is the hop-count bound in
   `traverse_graph`, which is spliced in because Neo4j can't parameterize a relationship pattern's
   range — it's safe only because that value is an int clamped server-side, never raw user input.
-- Entity nodes must carry `document_id` and `chunk_id` properties so results can be filtered by
+- One Entity node per name per document (`merge_graph_elements`). Entity nodes must carry
+  `document_id` and `chunk_ids` (plus `chunk_id`, the first mention) so results can be filtered by
   the document filter setting and joined back to chunk text in Postgres.
 
 ## 4. Redis Streams Rules

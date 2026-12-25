@@ -6,6 +6,7 @@ Uses the dynamically generated document schema to prompt an LLM and extract
 """
 
 import logging
+import unicodedata
 import uuid
 from typing import Optional
 
@@ -40,6 +41,47 @@ Respond ONLY with valid JSON:
 }}
 
 If no entities are found, return {{"entities": [], "relations": []}}"""
+
+
+def _name_key(label: str) -> str:
+    """
+    The form under which two mentions count as the same entity.
+
+    Ignores case, spacing and Unicode composition, but keeps diacritics, which
+    distinguish words in Sanskrit (Brahman / Brahmān).
+    """
+    return " ".join(unicodedata.normalize("NFC", label).casefold().split())
+
+
+def _entity_id(document_id: uuid.UUID, label: str) -> str:
+    """Stable per (document, name), so repeat mentions share one node."""
+    return str(uuid.uuid5(document_id, _name_key(label)))
+
+
+def merge_graph_elements(
+    entities: list[dict], relations: list[dict]
+) -> tuple[list[dict], list[dict]]:
+    """
+    Collapse per-chunk extraction results into one entry per entity and relation.
+
+    A merged entity keeps the first mention's label, type and chunk_id, the
+    first non-empty description, and every mentioning chunk in chunk_ids.
+    Merging is within a document only: a node has a single document_id, which
+    the retrieval document filter relies on.
+    """
+    merged: dict[str, dict] = {}
+    for entity in entities:
+        node = merged.setdefault(entity["id"], {**entity, "chunk_ids": []})
+        if entity["chunk_id"] not in node["chunk_ids"]:
+            node["chunk_ids"].append(entity["chunk_id"])
+        node["description"] = node.get("description") or entity.get("description", "")
+
+    unique_relations = {
+        (r["source_id"], r["relation_type"], r["target_id"]): r
+        for r in relations
+        if r["source_id"] != r["target_id"]
+    }
+    return list(merged.values()), list(unique_relations.values())
 
 
 async def extract_graph_elements(
@@ -89,8 +131,8 @@ async def extract_graph_elements(
     valid_types = {et.name for et in schema.entity_types}
     entities = [
         {
-            "id": str(uuid.uuid4()),
-            "label": e.get("label", "Unknown")[:128],
+            "id": _entity_id(document_id, e["label"][:128]),
+            "label": e["label"][:128],
             "entity_type": e.get("type", "PhilosophicalConcept")
             if e.get("type") in valid_types
             else "PhilosophicalConcept",
@@ -103,14 +145,14 @@ async def extract_graph_elements(
     ]
 
     # Build a name→id map for linking relations
-    entity_id_map = {e["label"]: e["id"] for e in entities}
+    entity_id_map = {_name_key(e["label"]): e["id"] for e in entities}
 
     # Validate relation types against schema
     valid_relations = {rt.name for rt in schema.relation_types}
     relations = []
     for r in raw_relations:
-        source_label = r.get("source")
-        target_label = r.get("target")
+        source_label = _name_key(r.get("source") or "")
+        target_label = _name_key(r.get("target") or "")
         relation = r.get("relation", "DISCUSSES")
 
         if (

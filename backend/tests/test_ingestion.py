@@ -62,7 +62,9 @@ async def test_force_reingest_replaces_chunks_and_graph(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ingestion,
         "extract_graph_elements",
-        AsyncMock(return_value=([{"label": "new entity"}], [])),
+        AsyncMock(
+            return_value=([{"id": "e1", "chunk_id": "c1", "label": "new entity"}], [])
+        ),
     )
     monkeypatch.setattr(ingestion, "delete_document_graph", fake_delete_graph, raising=False)
     monkeypatch.setattr(ingestion, "write_graph_elements", fake_write_graph)

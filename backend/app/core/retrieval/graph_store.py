@@ -12,6 +12,7 @@ hit's `chunk_id` back to the `chunks` table.
 import logging
 import re
 import uuid
+from itertools import zip_longest
 from typing import Optional
 
 from sqlalchemy import select
@@ -50,7 +51,8 @@ async def find_seed_entities(
             YIELD node, score
             WHERE $doc_ids IS NULL OR node.document_id IN $doc_ids
             RETURN node.id AS id, node.label AS label, node.entity_type AS entity_type,
-                   node.description AS description, node.chunk_id AS chunk_id,
+                   node.description AS description,
+                   coalesce(node.chunk_ids, [node.chunk_id]) AS chunk_ids,
                    node.document_id AS document_id
             ORDER BY score DESC
             LIMIT $top_k
@@ -101,7 +103,8 @@ async def traverse_graph(
             WHERE n IS NOT NULL
               AND ($doc_ids IS NULL OR n.document_id IN $doc_ids)
             RETURN n.id AS id, n.label AS label, n.entity_type AS entity_type,
-                   n.description AS description, n.chunk_id AS chunk_id,
+                   n.description AS description,
+                   coalesce(n.chunk_ids, [n.chunk_id]) AS chunk_ids,
                    n.document_id AS document_id
             LIMIT $max_nodes
             """,
@@ -115,16 +118,21 @@ async def traverse_graph(
 async def get_chunks_for_nodes(
     session: AsyncSession,
     nodes: list[dict],
+    limit: int = 20,
 ) -> list[RetrievedContext]:
-    """Resolve graph hits back to their source chunk text/bbox in Postgres."""
-    seen_chunks: set[str] = set()
-    chunk_ids: list[uuid.UUID] = []
+    """
+    Resolve graph hits back to their source chunk text/bbox in Postgres.
 
-    for node in nodes:
-        cid = node.get("chunk_id")
-        if cid and cid not in seen_chunks:
-            seen_chunks.add(cid)
-            chunk_ids.append(uuid.UUID(cid))
+    An entity can be mentioned in many chunks, so at most `limit` are returned,
+    taking each node's first mention before any node's second.
+    """
+    ranked = [
+        cid
+        for round_ in zip_longest(*(node.get("chunk_ids") or [] for node in nodes))
+        for cid in round_
+        if cid
+    ]
+    chunk_ids = [uuid.UUID(cid) for cid in list(dict.fromkeys(ranked))[:limit]]
 
     if not chunk_ids:
         return []
@@ -134,6 +142,9 @@ async def get_chunks_for_nodes(
         .join(Document, Chunk.document_id == Document.id)
         .where(Chunk.id.in_(chunk_ids))
     )
+
+    # RRF scores by rank, so keep the order chosen above.
+    rows = {chunk.id: (chunk, document) for chunk, document in result.all()}
 
     return [
         RetrievedContext(
@@ -149,7 +160,7 @@ async def get_chunks_for_nodes(
             relevance_score=0.7,  # graph traversal has a fixed base score
             retrieval_source="graph",
         )
-        for chunk, document in result.all()
+        for chunk, document in (rows[cid] for cid in chunk_ids if cid in rows)
     ]
 
 
@@ -184,7 +195,7 @@ async def graph_retrieve(
             max_nodes=top_k * 4,
             document_filter=document_filter,
         )
-        return await get_chunks_for_nodes(session, all_nodes)
+        return await get_chunks_for_nodes(session, all_nodes, limit=top_k * 4)
     except Exception as e:
         logger.warning(f"Graph retrieval failed, continuing without graph context: {e}")
         return []

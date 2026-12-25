@@ -9,7 +9,7 @@ round-trip per node per hop, which is what a hand-rolled BFS over relational
 tables costs.
 
 Schema:
-  (:Entity {id, label, entity_type, description, chunk_id, document_id})
+  (:Entity {id, label, entity_type, description, chunk_id, chunk_ids, document_id})
   (:Entity)-[:RELATES_TO {relation_type, weight}]->(:Entity)
 
 A single generic RELATES_TO relationship (rather than a dynamic relationship
@@ -94,6 +94,7 @@ async def write_graph_elements(entities: list[dict], relations: list[dict]) -> N
                     n.entity_type = e.entity_type,
                     n.description = e.description,
                     n.chunk_id = e.chunk_id,
+                    n.chunk_ids = e.chunk_ids,
                     n.document_id = e.document_id
                 """,
                 entities=entities,
