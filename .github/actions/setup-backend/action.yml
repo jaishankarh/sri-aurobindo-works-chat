@@ -1,0 +1,20 @@
+name: Set up backend
+description: Python 3.12 plus backend/requirements.txt, minus the heavy ML/parsing packages
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+        cache: pip
+        cache-dependency-path: backend/requirements.txt
+
+    # Versions come only from requirements.txt. This list is package *names*
+    # that neither the tests nor `import app.main` load.
+    - name: Install pinned dependencies (without heavy packages)
+      shell: bash
+      run: |
+        grep -viE '^(torch|transformers|sentence-transformers|FlagEmbedding|docling|faiss-cpu|scikit-learn)([=<>~! \[]|$)' \
+          backend/requirements.txt > "$RUNNER_TEMP/requirements-ci.txt"
+        pip install -r "$RUNNER_TEMP/requirements-ci.txt"

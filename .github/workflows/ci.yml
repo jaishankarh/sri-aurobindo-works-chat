@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-tests:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-backend
+      - name: Run tests
+        working-directory: backend
+        # A test file that fails to import is still an error, but no longer
+        # stops the other files from running.
+        run: python -m pytest tests/ -v --continue-on-collection-errors
+
+  backend-import:
+    name: Clean-clone import of app.main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-backend
+      - name: Import app.main
+        working-directory: backend
+        run: python -c "import app.main"
+
+  frontend:
+    name: Frontend type-check and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          package-manager-cache: false
+      # No lockfile is committed, so `npm ci` and setup-node's built-in cache
+      # are unavailable. Cache npm's download cache keyed on package.json.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
+          restore-keys: npm-${{ runner.os }}-
+      - run: npm install --no-audit --no-fund
+      - run: npm run type-check
+      - run: npm run build
