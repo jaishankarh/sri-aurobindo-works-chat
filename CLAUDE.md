@@ -36,6 +36,7 @@ non-trivial spatial layout).
 - **Run Frontend**: `npm run dev` (from `frontend/`, starts at `:5173`)
 - **Run All Services**: `docker-compose up -d` (Postgres, Neo4j, Redis, Prefect, Ollama, backend, frontend)
 - **Backend Tests**: `pytest tests/ -v` (from `backend/`)
+- **Cloud sessions**: packages may be preinstalled; if `backend/.venv` exists, use it (`.venv/bin/python -m pytest tests/ -v`). It leaves out the heavy ML packages (torch, docling, FlagEmbedding).
 - **Ingest Corpus**: `python scripts/ingest_corpus.py --pdf-dir /app/data/pdfs` (inside backend container)
 - **Neo4j Browser**: `http://localhost:7474` (user `neo4j`, password from `NEO4J_PASSWORD`)
 
