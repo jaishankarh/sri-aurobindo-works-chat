@@ -33,6 +33,12 @@ class MockRedisStream:
         self._counter += 1
         return f"{self._counter * 1000}-0"
 
+    @staticmethod
+    def _parse_id(entry_id: str) -> tuple[int, int]:
+        """Stream IDs order numerically, not lexically ("10000-0" > "2000-0")."""
+        ms, _, seq = entry_id.partition("-")
+        return int(ms), int(seq or 0)
+
     async def xadd(self, key: str, fields: dict, **kwargs) -> str:
         if key not in self._streams:
             self._streams[key] = []
@@ -41,19 +47,26 @@ class MockRedisStream:
         return entry_id
 
     async def xrange(self, key: str, min: str = "-", max: str = "+", **kwargs):
+        # Like real Redis, `min` is inclusive unless prefixed with "(".
         entries = self._streams.get(key, [])
-        result = []
-        for eid, fields in entries:
-            if min != "-" and min != "0" and eid <= min:
-                continue
-            result.append((eid, fields))
-        return result
+        if min == "-":
+            return list(entries)
+        exclusive = min.startswith("(")
+        start = self._parse_id(min.removeprefix("("))
+        return [
+            (eid, fields)
+            for eid, fields in entries
+            if self._parse_id(eid) > start
+            or (not exclusive and self._parse_id(eid) == start)
+        ]
 
     async def xread(self, streams: dict, count: int = 100, block: int = 0):
+        await asyncio.sleep(0)  # yield to the publisher, as a blocking read would
         results = []
         for key, cursor in streams.items():
             entries = self._streams.get(key, [])
-            new_entries = [(eid, fields) for eid, fields in entries if eid > cursor]
+            start = self._parse_id(cursor)
+            new_entries = [(eid, fields) for eid, fields in entries if self._parse_id(eid) > start]
             if new_entries:
                 results.append((key, new_entries[:count]))
         return results if results else None
@@ -78,7 +91,6 @@ class MockRedisStream:
 
 async def simulate_worker_publish(
     redis: MockRedisStream,
-    session_id: str,
     message_id: str,
     tokens: list[str],
     delay_between: float = 0.0,
@@ -86,19 +98,19 @@ async def simulate_worker_publish(
     """Simulate a Prefect worker publishing tokens to Redis Streams."""
     from app.services.streaming import publish_event, publish_token
 
-    await publish_event(redis, session_id, message_id, "status", {"status": "generating"})
+    await publish_event(redis, message_id, "status", {"status": "generating"})
 
     for i, token in enumerate(tokens):
-        await publish_token(redis, session_id, message_id, token, i)
+        await publish_token(redis, message_id, token, i)
         if delay_between > 0:
             await asyncio.sleep(delay_between)
 
-    await publish_event(redis, session_id, message_id, "complete", {"token_count": len(tokens)})
+    await publish_event(redis, message_id, "complete", {"token_count": len(tokens)})
 
 
 async def collect_stream_events(
     redis: MockRedisStream,
-    session_id: str,
+    message_id: str,
     last_seen_id: str = "0",
     timeout: float = 5.0,
 ) -> list[dict]:
@@ -108,7 +120,7 @@ async def collect_stream_events(
     events = []
     try:
         async with asyncio.timeout(timeout):
-            async for event in replay_then_tail(redis, session_id, last_seen_id):
+            async for event in replay_then_tail(redis, message_id, last_seen_id):
                 events.append(dict(event))
                 if event.get("type") in ("complete", "error"):
                     break
@@ -127,15 +139,14 @@ class TestReplayThenTail:
     async def test_complete_stream_delivery(self):
         """All published tokens should be received by a connected consumer."""
         redis = MockRedisStream()
-        session_id = "test-session-001"
         message_id = "msg-001"
         tokens = ["The ", "Self ", "is ", "Brahman"]
 
         # Publish all tokens first (simulating fast worker)
-        await simulate_worker_publish(redis, session_id, message_id, tokens)
+        await simulate_worker_publish(redis, message_id, tokens)
 
         # Collect from beginning
-        events = await collect_stream_events(redis, session_id, "0")
+        events = await collect_stream_events(redis, message_id, "0")
 
         token_events = [e for e in events if e.get("type") == "token"]
         received_tokens = [e.get("data", "") for e in token_events]
@@ -152,15 +163,14 @@ class TestReplayThenTail:
         Reconnecting with the last seen stream ID should recover all missed events.
         """
         redis = MockRedisStream()
-        session_id = "test-session-002"
         message_id = "msg-002"
         tokens = ["A", "B", "C", "D", "E", "F"]
 
         # Publish all tokens
-        await simulate_worker_publish(redis, session_id, message_id, tokens)
+        await simulate_worker_publish(redis, message_id, tokens)
 
         # First, collect the first 2 tokens to get their stream IDs
-        stream = redis._streams.get(f"rag:stream:{session_id}", [])
+        stream = redis._streams.get(f"rag:stream:{message_id}", [])
         token_entries = [(eid, f) for eid, f in stream if f.get("type") == "token"]
 
         assert len(token_entries) >= 3, "Should have published at least 3 token entries"
@@ -169,7 +179,7 @@ class TestReplayThenTail:
         last_seen_id = token_entries[1][0]  # ID of the 2nd token
 
         # Reconnect from last_seen_id — should replay tokens C, D, E, F and complete
-        events = await collect_stream_events(redis, session_id, last_seen_id)
+        events = await collect_stream_events(redis, message_id, last_seen_id)
 
         token_events = [e for e in events if e.get("type") == "token"]
         recovered_tokens = [e.get("data", "") for e in token_events]
@@ -190,15 +200,14 @@ class TestReplayThenTail:
         Should recover 100% of tokens.
         """
         redis = MockRedisStream()
-        session_id = "test-session-003"
         message_id = "msg-003"
         tokens = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")  # 26 tokens
 
         # Simulate: worker publishes all tokens while consumer is disconnected
-        await simulate_worker_publish(redis, session_id, message_id, tokens)
+        await simulate_worker_publish(redis, message_id, tokens)
 
         # Reconnect from the very beginning (last_seen_id = "0")
-        events = await collect_stream_events(redis, session_id, "0")
+        events = await collect_stream_events(redis, message_id, "0")
 
         token_events = [e for e in events if e.get("type") == "token"]
         recovered = [e.get("data", "") for e in token_events]
@@ -209,20 +218,55 @@ class TestReplayThenTail:
         assert recovered == tokens, "Recovered tokens must be in order"
 
     @pytest.mark.asyncio
+    async def test_mid_stream_disconnect_then_tail(self):
+        """Reconnecting while generation continues loses and repeats nothing."""
+        from app.services.streaming import publish_event, publish_token, replay_then_tail
+
+        redis = MockRedisStream()
+        message_id = "msg-mid-stream"
+        tokens = [f"t{i} " for i in range(20)]
+        received = []
+        last_seen_id = "0"
+
+        for i, token in enumerate(tokens[:5]):
+            await publish_token(redis, message_id, token, i)
+
+        # Consumer drops after 3 of the 5 tokens published so far
+        async for event in replay_then_tail(redis, message_id, last_seen_id):
+            received.append(event["data"])
+            last_seen_id = event["_stream_id"]
+            if len(received) == 3:
+                break
+
+        async def publish_rest():
+            for i, token in enumerate(tokens[5:], start=5):
+                await publish_token(redis, message_id, token, i)
+                await asyncio.sleep(0.001)
+            await publish_event(redis, message_id, "complete", {"token_count": len(tokens)})
+
+        # Reconnect replays tokens 3-4, then tails the rest as they arrive
+        events, _ = await asyncio.gather(
+            collect_stream_events(redis, message_id, last_seen_id), publish_rest()
+        )
+        received += [e["data"] for e in events if e["type"] == "token"]
+
+        assert received == tokens
+        assert events[-1]["type"] == "complete"
+
+    @pytest.mark.asyncio
     async def test_complete_signal_terminates_stream(self):
         """The 'complete' event should cause the consumer to stop reading."""
         redis = MockRedisStream()
-        session_id = "test-session-004"
         message_id = "msg-004"
         tokens = ["done"]
 
-        await simulate_worker_publish(redis, session_id, message_id, tokens)
+        await simulate_worker_publish(redis, message_id, tokens)
 
         # Add extra events AFTER complete (should not be received)
-        extra_key = f"rag:stream:{session_id}"
-        await redis.xadd(extra_key, {"type": "token", "data": "extra", "idx": "99", "message_id": message_id})
+        extra_key = f"rag:stream:{message_id}"
+        await redis.xadd(extra_key, {"type": "token", "data": "extra", "idx": "99"})
 
-        events = await collect_stream_events(redis, session_id, "0")
+        events = await collect_stream_events(redis, message_id, "0")
 
         types = [e.get("type") for e in events]
         assert "complete" in types, "Complete event should be present"
@@ -236,14 +280,13 @@ class TestReplayThenTail:
     async def test_error_signal_terminates_stream(self):
         """An 'error' event should also terminate the stream consumer."""
         redis = MockRedisStream()
-        session_id = "test-session-005"
         message_id = "msg-005"
 
         from app.services.streaming import publish_event, publish_token
-        await publish_token(redis, session_id, message_id, "partial", 0)
-        await publish_event(redis, session_id, message_id, "error", {"error": "LLM timeout"})
+        await publish_token(redis, message_id, "partial", 0)
+        await publish_event(redis, message_id, "error", {"error": "LLM timeout"})
 
-        events = await collect_stream_events(redis, session_id, "0")
+        events = await collect_stream_events(redis, message_id, "0")
         types = [e.get("type") for e in events]
 
         assert "error" in types, "Error event should be received"
@@ -259,13 +302,12 @@ class TestStreamOperations:
     async def test_publish_token_structure(self):
         """Published token entries should have the correct field structure."""
         redis = MockRedisStream()
-        session_id = "test-pub-001"
         message_id = "msg-pub-001"
 
         from app.services.streaming import publish_token
-        await publish_token(redis, session_id, message_id, "Hello", 42)
+        await publish_token(redis, message_id, "Hello", 42)
 
-        key = f"rag:stream:{session_id}"
+        key = f"rag:stream:{message_id}"
         entries = await redis.xrange(key)
 
         assert len(entries) == 1
@@ -273,13 +315,11 @@ class TestStreamOperations:
         assert fields["type"] == "token"
         assert fields["data"] == "Hello"
         assert fields["idx"] == "42"
-        assert fields["message_id"] == message_id
 
     @pytest.mark.asyncio
     async def test_publish_event_json_serialization(self):
         """Published events should serialize complex data to JSON correctly."""
         redis = MockRedisStream()
-        session_id = "test-pub-002"
         message_id = "msg-pub-002"
 
         citation_data = {
@@ -289,9 +329,9 @@ class TestStreamOperations:
         }
 
         from app.services.streaming import publish_event
-        await publish_event(redis, session_id, message_id, "citation", citation_data)
+        await publish_event(redis, message_id, "citation", citation_data)
 
-        key = f"rag:stream:{session_id}"
+        key = f"rag:stream:{message_id}"
         entries = await redis.xrange(key)
 
         assert len(entries) == 1
@@ -305,29 +345,27 @@ class TestStreamOperations:
     async def test_stream_length_tracking(self):
         """get_stream_length should return the correct number of entries."""
         redis = MockRedisStream()
-        session_id = "test-len-001"
         message_id = "msg-len-001"
 
         from app.services.streaming import get_stream_length, publish_token
 
-        assert await get_stream_length(redis, session_id) == 0
+        assert await get_stream_length(redis, message_id) == 0
 
         for i, token in enumerate(["a", "b", "c"]):
-            await publish_token(redis, session_id, message_id, token, i)
+            await publish_token(redis, message_id, token, i)
 
-        assert await get_stream_length(redis, session_id) == 3
+        assert await get_stream_length(redis, message_id) == 3
 
     @pytest.mark.asyncio
     async def test_delete_stream(self):
         """delete_stream should remove the stream key."""
         redis = MockRedisStream()
-        session_id = "test-del-001"
         message_id = "msg-del-001"
 
         from app.services.streaming import delete_stream, get_stream_length, publish_token
 
-        await publish_token(redis, session_id, message_id, "test", 0)
-        assert await get_stream_length(redis, session_id) == 1
+        await publish_token(redis, message_id, "test", 0)
+        assert await get_stream_length(redis, message_id) == 1
 
-        await delete_stream(redis, session_id)
-        assert await get_stream_length(redis, session_id) == 0
+        await delete_stream(redis, message_id)
+        assert await get_stream_length(redis, message_id) == 0

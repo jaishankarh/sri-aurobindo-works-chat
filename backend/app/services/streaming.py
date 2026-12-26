@@ -114,8 +114,9 @@ async def replay_then_tail(
     key = _stream_key(message_id)
     cursor = last_seen_id
 
-    # Phase 1: REPLAY — read all existing entries from cursor
-    replay_entries = await redis.xrange(key, min=cursor, max="+")
+    # Phase 1: REPLAY — read all existing entries after cursor. XRANGE is
+    # inclusive by default; "(" excludes the entry the client already has.
+    replay_entries = await redis.xrange(key, min=f"({cursor}", max="+")
     for entry_id, fields in replay_entries:
         yield {**fields, "_stream_id": entry_id}
         cursor = entry_id
