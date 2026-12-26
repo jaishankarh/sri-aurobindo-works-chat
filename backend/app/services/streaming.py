@@ -149,6 +149,39 @@ async def replay_then_tail(
                     return
 
 
+def to_client_payload(entry: dict, session_id: str, message_id: str) -> dict:
+    """
+    Shape one entry from replay_then_tail into the WebSocket message for the browser.
+
+    _stream_id goes on every message: the browser returns the newest one as
+    last_seen_id when it reconnects, so replay starts after what it already has.
+    """
+    event_type = entry.get("type", "token")
+    raw_data = entry.get("data", "")
+
+    if event_type == "token":
+        return {
+            "type": "token",
+            "data": raw_data,
+            "idx": int(entry.get("idx", 0)),
+            "session_id": session_id,
+            "message_id": message_id,
+            "_stream_id": entry["_stream_id"],
+        }
+
+    try:
+        data = json.loads(raw_data) if raw_data else {}
+    except (json.JSONDecodeError, TypeError):
+        data = {"raw": raw_data}
+    return {
+        "type": event_type,
+        "data": data,
+        "session_id": session_id,
+        "message_id": message_id,
+        "_stream_id": entry["_stream_id"],
+    }
+
+
 async def get_stream_length(redis: aioredis.Redis, message_id: str) -> int:
     """Return the number of entries currently in the message's stream."""
     return await redis.xlen(_stream_key(message_id))

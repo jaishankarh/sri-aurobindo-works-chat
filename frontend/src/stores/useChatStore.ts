@@ -87,6 +87,8 @@ export const useChatStore = create<ChatStore>()(
         streamingContent: "",
         streamingStatus: "thinking",
         streamingStatusDetail: null,
+        // Each answer has its own Redis stream, so its position starts over.
+        lastSeenStreamId: "0",
       }));
     },
 

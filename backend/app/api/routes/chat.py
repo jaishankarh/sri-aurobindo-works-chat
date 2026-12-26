@@ -9,6 +9,8 @@ WebSocket protocol (Replay-then-Tail):
   Server → { "type": "complete", "data": {...} }
   Server → { "type": "error", "data": {"error": "..."} }
 
+Every streamed message also carries session_id, message_id and _stream_id.
+
 On reconnect, the client sends its last_seen_id (Redis stream ID) and the
 server replays all missed events before tailing new ones.
 """
@@ -29,7 +31,7 @@ from app.models.schemas import (
     IngestionStatus,
     UserSettings,
 )
-from app.services.streaming import get_redis, replay_then_tail
+from app.services.streaming import get_redis, replay_then_tail, to_client_payload
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 logger = logging.getLogger(__name__)
@@ -261,28 +263,8 @@ async def _stream_from_redis(
     """
     try:
         async for entry in replay_then_tail(redis, message_id, last_seen_id=last_seen_id):
-            event_type = entry.get("type", "token")
-            raw_data = entry.get("data", "")
-
-            if event_type == "token":
-                payload = {
-                    "type": "token",
-                    "data": raw_data,
-                    "idx": int(entry.get("idx", 0)),
-                    "session_id": session_id,
-                    "message_id": message_id,
-                }
-            else:
-                try:
-                    data = json.loads(raw_data) if raw_data else {}
-                except (json.JSONDecodeError, TypeError):
-                    data = {"raw": raw_data}
-                payload = {
-                    "type": event_type,
-                    "data": data,
-                    "session_id": session_id,
-                    "message_id": message_id,
-                }
+            payload = to_client_payload(entry, session_id, message_id)
+            event_type = payload["type"]
 
             await websocket.send_json(payload)
 

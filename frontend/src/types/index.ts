@@ -60,43 +60,41 @@ export type WSEventType =
   | "complete"
   | "error";
 
-// message_id identifies which query/response cycle an event belongs to —
-// the Redis stream backing this protocol is scoped per-message, not
-// per-session, so reconnecting mid-stream requires knowing it.
-export interface WSTokenEvent {
+// Fields common to every server event. message_id identifies which
+// query/response cycle an event belongs to — the Redis stream backing this
+// protocol is scoped per-message, not per-session, so reconnecting mid-stream
+// requires knowing it.
+interface WSEventBase {
+  session_id: string;
+  message_id: string;
+  /** Redis stream ID; sent back as last_seen_id on reconnect. */
+  _stream_id?: string;
+}
+
+export interface WSTokenEvent extends WSEventBase {
   type: "token";
   data: string;
   idx: number;
-  session_id: string;
-  message_id: string;
 }
 
-export interface WSStatusEvent {
+export interface WSStatusEvent extends WSEventBase {
   type: "status";
   data: { status: string; detail?: string };
-  session_id: string;
-  message_id: string;
 }
 
-export interface WSCitationEvent {
+export interface WSCitationEvent extends WSEventBase {
   type: "citation";
   data: { citations: Citation[] };
-  session_id: string;
-  message_id: string;
 }
 
-export interface WSCompleteEvent {
+export interface WSCompleteEvent extends WSEventBase {
   type: "complete";
   data: { token_count: number; message_id?: string };
-  session_id: string;
-  message_id: string;
 }
 
-export interface WSErrorEvent {
+export interface WSErrorEvent extends WSEventBase {
   type: "error";
   data: { error: string };
-  session_id: string;
-  message_id: string;
 }
 
 export type WSEvent =

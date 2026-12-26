@@ -295,6 +295,50 @@ class TestReplayThenTail:
         assert error_idx == len(types) - 1, "Error should be the last received event"
 
 
+class TestClientPayload:
+    """The browser can only resume from a stream ID the server actually sent it."""
+
+    @pytest.mark.asyncio
+    async def test_reconnect_from_sent_stream_id_repeats_nothing(self):
+        """Resuming from what the client received must not replay the answer."""
+        from app.services.streaming import to_client_payload
+
+        redis = MockRedisStream()
+        message_id = "msg-client-001"
+        await simulate_worker_publish(redis, message_id, ["The ", "Self ", "is ", "Brahman"])
+        entries = await collect_stream_events(redis, message_id)
+
+        # The browser gets the status and two tokens, then the connection drops.
+        sent = [to_client_payload(e, "s1", message_id) for e in entries[:3]]
+        last_seen_id = sent[-1].get("_stream_id", "0")
+
+        resumed = await collect_stream_events(redis, message_id, last_seen_id)
+        text = "".join(p["data"] for p in sent + resumed if p["type"] == "token")
+
+        assert text == "The Self is Brahman"
+
+    @pytest.mark.asyncio
+    async def test_every_event_type_carries_its_stream_id(self):
+        from app.services.streaming import publish_event, publish_token, to_client_payload
+
+        redis = MockRedisStream()
+        message_id = "msg-client-002"
+        await publish_event(redis, message_id, "status", {"status": "thinking"})
+        await publish_token(redis, message_id, "Om", 0)
+        await publish_event(redis, message_id, "citation", {"citations": []})
+        await publish_event(redis, message_id, "complete", {"token_count": 1})
+
+        entries = await collect_stream_events(redis, message_id)
+        sent = [to_client_payload(e, "s1", message_id) for e in entries]
+
+        assert [(p["type"], p.get("_stream_id")) for p in sent] == [
+            ("status", "1000-0"),
+            ("token", "2000-0"),
+            ("citation", "3000-0"),
+            ("complete", "4000-0"),
+        ]
+
+
 class TestStreamOperations:
     """Tests for individual stream operation functions."""
 

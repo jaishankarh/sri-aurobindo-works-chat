@@ -57,7 +57,6 @@ export function useWebSocket({ sessionId }: UseWebSocketOptions) {
     setError,
     setConnected,
     setLastSeenStreamId,
-    lastSeenStreamId,
   } = useChatStore();
 
   const { addHighlights } = usePDFStore();
@@ -73,10 +72,6 @@ export function useWebSocket({ sessionId }: UseWebSocketOptions) {
         case "token":
           activeMessageIdRef.current = event.message_id;
           appendToken(event.data);
-          // Track stream position for reconnect recovery
-          if ("_stream_id" in event) {
-            setLastSeenStreamId((event as unknown as { _stream_id: string })._stream_id);
-          }
           break;
 
         case "citation":
@@ -100,6 +95,12 @@ export function useWebSocket({ sessionId }: UseWebSocketOptions) {
           activeMessageIdRef.current = null;
           setError(event.data.error);
           break;
+      }
+
+      // Track stream position for reconnect recovery, whatever the event type.
+      // Errors raised outside the stream have no ID.
+      if (event._stream_id) {
+        setLastSeenStreamId(event._stream_id);
       }
     },
     [
@@ -133,7 +134,10 @@ export function useWebSocket({ sessionId }: UseWebSocketOptions) {
             JSON.stringify({
               type: "reconnect",
               message_id: activeMessageIdRef.current,
-              last_seen_id: lastSeenStreamId,
+              // Read at send time: the reconnect timer holds the connect()
+              // from when the dropped socket was opened, so a value captured
+              // by that closure would be out of date.
+              last_seen_id: useChatStore.getState().lastSeenStreamId,
             })
           );
         } else if (pendingQueryRef.current) {
@@ -184,7 +188,7 @@ export function useWebSocket({ sessionId }: UseWebSocketOptions) {
         console.error("WebSocket error:", e);
       };
     },
-    [sessionId, lastSeenStreamId, handleEvent, setConnected, startStreaming]
+    [sessionId, handleEvent, setConnected, startStreaming]
   );
 
   const sendQuery = useCallback(

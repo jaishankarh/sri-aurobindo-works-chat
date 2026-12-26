@@ -35,7 +35,7 @@ jobs:
         run: python -c "import app.main"
 
   frontend:
-    name: Frontend type-check and build
+    name: Frontend type-check, tests and build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -55,4 +55,5 @@ jobs:
           restore-keys: npm-${{ runner.os }}-
       - run: npm install --no-audit --no-fund
       - run: npm run type-check
+      - run: npm test
       - run: npm run build
